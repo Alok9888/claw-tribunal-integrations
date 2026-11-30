@@ -1,0 +1,38 @@
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# HAR captures & debug dumps
+*.har
+
+# AWS SAM & build artifacts
+.aws-sam/
+samconfig.toml
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Generated PDF fixtures (recreated by fixtures/generate_fixtures.py)
+fixtures/sample_order.pdf
+
+# Test & lint caches
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
