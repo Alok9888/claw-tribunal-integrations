@@ -1,0 +1,234 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  claw-tribunal-integrations - Stateless AWS Lambda + API Gateway microservice
+  wrapping India's National Company Law Tribunal (NCLT) public case search portal.
+
+Parameters:
+  PortalMode:
+    Type: String
+    Default: sandbox
+    AllowedValues:
+      - sandbox
+      - live
+    Description: Runtime execution mode ('sandbox' for offline fixtures, 'live' for nclt.gov.in).
+  StageName:
+    Type: String
+    Default: prod
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: API Gateway deployment stage name.
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues:
+      - DEBUG
+      - INFO
+      - WARNING
+      - ERROR
+    Description: Structured JSON logger level.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 25
+    MemorySize: 512
+    Architectures:
+      - x86_64
+    Tracing: Active
+
+Resources:
+  NcltApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub claw-tribunal-integrations-api-${StageName}
+      StageName: !Ref StageName
+      EndpointConfiguration:
+        Type: REGIONAL
+      Auth:
+        DefaultAuthorizer: AWS_IAM
+        ApiKeyRequired: true
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          UsagePlanName: !Sub claw-tribunal-usage-plan-${StageName}
+          Description: Rate-limited usage plan requiring AWS_IAM + x-api-key authentication.
+          Quota:
+            Limit: 10000
+            Period: DAY
+          Throttle:
+            BurstLimit: 25
+            RateLimit: 10
+      MethodSettings:
+        - ResourcePath: /*
+          HttpMethod: '*'
+          MetricsEnabled: true
+          DataTraceEnabled: false
+
+  NcltSessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub claw-tribunal-nclt-sessions-${StageName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  NcltArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub claw-tribunal-nclt-artifacts-${AWS::AccountId}-${AWS::Region}-${StageName}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOrderArtifactsAfterOneDay
+            Status: Enabled
+            Prefix: orders/
+            ExpirationInDays: 1
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  NcltArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref NcltArtifactsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnforceTLSOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt NcltArtifactsBucket.Arn
+              - !Sub '${NcltArtifactsBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  NcltPortalSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub claw-tribunal/nclt/${StageName}
+      Description: Configuration and credential secret for claw-tribunal-integrations NCLT adapter.
+      SecretString: '{"portal":"nclt"}'
+
+  NcltIntegrationsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/claw-tribunal-integrations-${StageName}
+      RetentionInDays: 30
+
+  NcltIntegrationsFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: NcltIntegrationsLogGroup
+    Properties:
+      FunctionName: !Sub claw-tribunal-integrations-${StageName}
+      CodeUri: .
+      Handler: handler.lambda_handler
+      Runtime: python3.12
+      Timeout: 25
+      MemorySize: 512
+      Environment:
+        Variables:
+          PORTAL_MODE: !Ref PortalMode
+          SESSION_TABLE_NAME: !Ref NcltSessionsTable
+          ARTIFACTS_BUCKET: !Ref NcltArtifactsBucket
+          SECRET_ARN: !Ref NcltPortalSecret
+          LOG_LEVEL: !Ref LogLevel
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: DynamoDBSessionAccess
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt NcltSessionsTable.Arn
+            - Sid: S3OrderArtifactsAccess
+              Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+                - s3:AbortMultipartUpload
+              Resource: !Sub '${NcltArtifactsBucket.Arn}/orders/*'
+            - Sid: SecretsManagerRead
+              Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Ref NcltPortalSecret
+            - Sid: CloudWatchLogsWrite
+              Effect: Allow
+              Action:
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/claw-tribunal-integrations-${StageName}:*'
+      Events:
+        SearchCases:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NcltApi
+            Path: /nclt/cases/search
+            Method: POST
+        ExtractOrder:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NcltApi
+            Path: /nclt/orders/extract
+            Method: GET
+        GetCauseList:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NcltApi
+            Path: /nclt/cause-list
+            Method: GET
+        SubmitEfilingAppeal:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NcltApi
+            Path: /nclt/efiling/appeal
+            Method: POST
+        HealthCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NcltApi
+            Path: /health
+            Method: GET
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway REST endpoint URL (requires AWS_IAM SigV4 + x-api-key).
+    Value: !Sub 'https://${NcltApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}'
+  LambdaFunctionArn:
+    Description: ARN of the claw-tribunal-integrations Lambda function.
+    Value: !GetAtt NcltIntegrationsFunction.Arn
+  SessionsTableName:
+    Description: DynamoDB table storing stateless NCLT SSESS cookies with TTL.
+    Value: !Ref NcltSessionsTable
+  ArtifactsBucketName:
+    Description: Private S3 bucket storing oversized PDF orders with 1-day expiration.
+    Value: !Ref NcltArtifactsBucket
+  SecretArn:
+    Description: AWS Secrets Manager ARN for NCLT adapter configuration.
+    Value: !Ref NcltPortalSecret

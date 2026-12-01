@@ -1,0 +1,43 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DynamoDBSessionStateAccess",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem"
+      ],
+      "Resource": "arn:aws:dynamodb:${AWS_REGION}:${AWS_ACCOUNT_ID}:table/claw-tribunal-nclt-sessions-${STAGE}"
+    },
+    {
+      "Sid": "S3OrderArtifactsPrefixAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::claw-tribunal-nclt-artifacts-${AWS_ACCOUNT_ID}-${AWS_REGION}-${STAGE}/orders/*"
+    },
+    {
+      "Sid": "SecretsManagerPortalSecretRead",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:claw-tribunal/nclt/${STAGE}-*"
+    },
+    {
+      "Sid": "CloudWatchLogsScopedWrite",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/claw-tribunal-integrations-${STAGE}:*"
+    }
+  ]
+}
