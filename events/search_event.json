@@ -1,0 +1,13 @@
+{
+  "httpMethod": "POST",
+  "path": "/nclt/cases/search",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "queryStringParameters": null,
+  "body": "{\"bench\":\"amravati\",\"case_type\":\"cp_ib\",\"case_no\":\"123\",\"case_year\":\"2023\",\"captcha_input\":\"TEST12\",\"session_id\":\"local-verify-session-001\"}",
+  "isBase64Encoded": false,
+  "requestContext": {
+    "requestId": "sam-local-verify-001"
+  }
+}
